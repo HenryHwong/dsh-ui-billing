@@ -10,7 +10,7 @@ Billing widget plugin for the [DeepSeek Harness](https://github.com/deepseek-ai/
 
 ## Features
 
-- **Current-session cost.** The node half folds every `assistant/message` usage record into the `billing` session projection (whole-log CNY cost plus unpriced tokens) against the price table captured at composition load, and the wide sidebar renders a labeled row with the displayed conversation's figure. Switching sessions swaps the figure; paging and compaction never change it. A session with unpriced tokens annotates the amount with `(+N tokens unpriced)`.
+- **Current-session cost.** The node half folds every `assistant/message` usage record and every billable `web_search` / `web_fetch` request into the `billing` session projection (whole-log CNY cost plus unpriced tokens) against the prices captured at composition load, and the wide sidebar renders a labeled row with the displayed conversation's figure. Switching sessions swaps the figure; paging and compaction never change it. A session with unpriced tokens annotates the amount with `(+N tokens unpriced)`.
 - **Live API balance.** The balance row reads the provider account through the harness's own provider facts (the `llm-deepseek` entry's live configuration + launch environment + credential seam) and refreshes every 60 seconds while mounted, on connection reset, and on demand via the row's refresh button. Those facts name the Messages chat root, so the read targets the platform root above its `/anthropic` mount, where `/user/balance` answers.
 - **Collapsed-rail glyph.** When the sidebar is collapsed the widget renders a single ¥ glyph whose tooltip carries both lines; clicking it refreshes the balance.
 - **Idle by default.** Nothing is fetched while no subscriber is mounted — the balance poll starts with the first subscriber and stops with the last.
@@ -26,7 +26,9 @@ The cost fold prices each usage-reporting step by its assembled message's `sourc
 | `deepseek-v4-pro` | 4.5 | 0.15 | 13.5 |
 | `deepseek-v4-flash-vision-exp` | 1 | 0.02 | 4 |
 
-`deepseek-chat` / `deepseek-reasoner` keep the V3-era anchors (2/0.5/8 and 4/1/16) to cover legacy usage records; the current API catalog is V4 only. `deepseek-flash` is the current model id (DeepSeek-V4.1-Flash), and the retired `deepseek-v4-flash` / `deepseek-v4-flash-vision-exp` names still resolve to it at the Flash price. A model without an entry contributes its tokens to `unpricedTokens` instead of pretending they are free, so a GUI can say "cost" without pretending unknown-priced models are free. Peak-hour pricing is on by default: `peakHours` defaults to the official windows `[[540, 720], [840, 1080]]` (minutes since midnight of the price clock) with `utcOffsetMinutes` 480 (Beijing). The window model cannot exclude weekends, so a deployment needing exact weekend off-peak pricing should clear `peakHours` or override it. Prices are the deployment's responsibility and must track the provider's current schedule — override the whole table with the plugin `config.prices`:
+`deepseek-chat` / `deepseek-reasoner` keep the V3-era anchors (2/0.5/8 and 4/1/16) to cover legacy usage records; the current API catalog is V4 only. `deepseek-flash` is the current model id (DeepSeek-V4.1-Flash), and the retired `deepseek-v4-flash` / `deepseek-v4-flash-vision-exp` names still resolve to it at the Flash price. A model without an entry contributes its tokens to `unpricedTokens` instead of pretending they are free, so a GUI can say "cost" without pretending unknown-priced models are free. Peak-hour pricing is on by default: `peakHours` defaults to the official windows `[[540, 720], [840, 1080]]` (minutes since midnight of the price clock) with `utcOffsetMinutes` 480 (Beijing). The window model cannot exclude weekends, so a deployment needing exact weekend off-peak pricing should clear `peakHours` or override it. Search and Fetch are billed per successful request at ¥5 per 1,000 requests (¥0.005 each; official request billing started 2026-11-01 00:00 Beijing time). The fold counts one request per distinct query of a `web_search` call and one per successful `web_fetch` call, and charges nothing for a failed call or a search whose result carries neither sources nor an answer — the official rule excludes failures, empty results, and timeouts. A deployment using a non-DeepSeek search or fetch provider cannot be told apart from the log; set that tool's price to 0 there.
+
+Prices are the deployment's responsibility and must track the provider's current schedule — override the whole table with the plugin `config.prices` and the request prices with `config.requestPrices`:
 
 ```yaml
 - id: ui-billing
@@ -36,11 +38,14 @@ The cost fold prices each usage-reporting step by its assembled message's `sourc
       'deepseek-v4-pro':
         offPeak: { inputPerM: 4.5, cacheReadPerM: 0.15, outputPerM: 13.5 }
         peak: { inputPerM: 9, cacheReadPerM: 0.3, outputPerM: 27 }
+    requestPrices:
+      search: 0.005
+      fetch: 0.005
     peakHours: [[540, 720], [840, 1080]]
     utcOffsetMinutes: 480
 ```
 
-The projection's `stateVersion` is bumped whenever the fold semantics or default table change, so the harness projection cache discards rows folded under an older table and refolds the full log — historical conversations are always repriced consistently at the current table.
+The projection's `stateVersion` is bumped whenever the fold semantics, default model table, or default request prices change, so the harness projection cache discards rows folded under an older table and refolds the full log — historical conversations are always repriced consistently at the current table.
 
 ## Security
 
@@ -125,6 +130,7 @@ The repository compiles `src/` against published `@deepseek-ai/dsh-*` packages; 
 
 - The balance row shows the first provider route's balance when none is specified (`deepseek-official` is the default); multi-provider deployments cannot yet pick a route from the widget (the channel accepts `provider`, so a future selector is a client-only change).
 - The default price table is a static snapshot of the current official V4 CNY schedule (including the Beijing workday peak windows). The deployment must override `config.prices` when the provider changes rates — verify against the provider's current pricing page.
+- Per-request fees come from the tool log: a multi-query `web_search` whose merged result is non-empty charges every query, including one that returned nothing; a failed `web_search` / `web_fetch` call charges nothing even when some of its requests succeeded.
 - A provider-billed reasoning surcharge is not modeled separately: the adapter reports `outputTokens` already including reasoning tokens, so only the four billed usage fields are priced.
 
 ## License
