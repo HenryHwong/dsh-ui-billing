@@ -1,8 +1,9 @@
 /**
  * The `billing` projection unit: pure pricing helpers (usage tokens/cost and
  * peak-window selection) plus the definition fold over synthetic
- * `assistant/message` usage records, and the plugin's registration wiring on
- * a real cordis Context with a fake projection registry.
+ * `assistant/message` usage records and billable web tool calls, and the
+ * plugin's registration wiring on a real cordis Context with a fake projection
+ * registry.
  */
 import { describe, expect, it, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
@@ -14,11 +15,17 @@ import type { BillingProjectionDefinition, ResolvedBillingConfig, TieredModelPri
 const DEEPSEEK_CHAT: TieredModelPrice = { offPeak: { inputPerM: 2, cacheReadPerM: 0.5, outputPerM: 8 } }
 
 function resolved(overrides: Partial<ResolvedBillingConfig> = {}): ResolvedBillingConfig {
-  return { prices: { 'mock': DEEPSEEK_CHAT }, peakHours: [], utcOffsetMinutes: 480, ...overrides }
+  return {
+    prices: { 'mock': DEEPSEEK_CHAT },
+    requestPrices: { search: 0.005, fetch: 0.005 },
+    peakHours: [],
+    utcOffsetMinutes: 480,
+    ...overrides,
+  }
 }
 
-function totals(cost = 0, unpricedTokens = 0): { cost: number; unpricedTokens: number } {
-  return { cost, unpricedTokens }
+function totals(cost = 0, unpricedTokens = 0) {
+  return { cost, unpricedTokens, pending: {} }
 }
 
 function usageEvent(seq: number, model: string, usage: object, time = 0): SessionEvent {
@@ -35,6 +42,36 @@ function usageEvent(seq: number, model: string, usage: object, time = 0): Sessio
         source: { provider: 'deepseek-official', model },
       },
       usage,
+    },
+  } as unknown as SessionEvent
+}
+
+function toolCall(seq: number, callId: string, name: string, args: object): SessionEvent {
+  return {
+    type: 'tool/call',
+    seq,
+    time: 0,
+    data: { turn: 1, step: seq, callId, name, arguments: JSON.stringify(args) },
+  } as unknown as SessionEvent
+}
+
+function toolResult(seq: number, callId: string, meta?: unknown, failed = false): SessionEvent {
+  return {
+    type: 'tool/result',
+    seq,
+    time: 0,
+    data: {
+      turn: 1,
+      step: seq,
+      message: {
+        role: 'tool',
+        content: [],
+        source: { kind: 'tool', name: 'web' },
+        toolCallId: callId,
+        ...failed ? { isError: true } : {},
+      },
+      ...meta === undefined ? {} : { meta },
+      ...failed ? { error: { name: 'WebError', code: 'WEB_PROVIDER_ERROR' } } : {},
     },
   } as unknown as SessionEvent
 }
@@ -118,6 +155,44 @@ describe('billing fold', () => {
     expect(fold(events)).toEqual(totals((1000 * 2 + 500 * 8) / 1e6, 1500))
   })
 
+  it('charges each successful search query and fetch once per request', () => {
+    const events = [
+      toolCall(0, 's1', 'web_search', { queries: ['a', 'a', 'b'] }),
+      toolResult(1, 's1', { sources: [{ url: 'https://a.test' }], truncated: false }),
+      toolCall(2, 's2', 'web_search', { queries: ['no-hits'] }),
+      toolResult(3, 's2', { sources: [], truncated: false }),
+      toolCall(4, 'f1', 'web_fetch', { url: 'https://a.test' }),
+      toolResult(5, 'f1', { url: 'https://a.test', statusCode: 200, truncated: false }),
+      toolCall(6, 'f2', 'web_fetch', { url: 'https://b.test' }),
+      toolResult(7, 'f2', { url: 'https://b.test', statusCode: 404, truncated: false }, true),
+    ]
+    const state = fold(events)
+    expect(state.pending).toEqual({})
+    expect(state.unpricedTokens).toBe(0)
+    expect(state.cost).toBeCloseTo(2 * 0.005 + 0.005)
+  })
+
+  it('prices a search that returns only a provider answer and charges nothing for a failed one', () => {
+    const events = [
+      toolCall(0, 's1', 'web_search', { queries: ['answered'] }),
+      toolResult(1, 's1', { sources: [], truncated: false, answer: 'answer' }),
+      toolCall(2, 's2', 'web_search', { queries: ['failed', 'also-failed'] }),
+      toolResult(3, 's2', undefined, true),
+    ]
+    const state = fold(events)
+    expect(state.pending).toEqual({})
+    expect(state.cost).toBeCloseTo(0.005)
+  })
+
+  it('ignores calls of tools outside the billable web pair', () => {
+    const events = [
+      toolCall(0, 'r1', 'read', { path: 'a' }),
+      toolResult(1, 'r1'),
+      toolResult(2, 'unknown-call'),
+    ]
+    expect(fold(events)).toEqual(totals())
+  })
+
   it('returns the same state reference for an uninteresting event', () => {
     const definition = billingProjectionDefinition(resolved())
     const state = emptyState(definition)
@@ -125,6 +200,7 @@ describe('billing fold', () => {
       .toBe(state)
     expect(definition.apply(state, { type: 'assistant/message', seq: 0, time: 0, data: { turn: 1, step: 0, message: { role: 'assistant', content: [], source: { provider: 'p', model: 'mock' } } } } as unknown as SessionEvent))
       .toBe(state)
+    expect(definition.apply(state, toolResult(1, 'unknown-call'))).toBe(state)
   })
 })
 
@@ -141,7 +217,7 @@ describe('plugin registration', () => {
       expect(register).toHaveBeenCalledTimes(1)
       const definition = register.mock.calls[0]![0]
       expect(definition.key).toBe('billing')
-      expect(definition.stateVersion).toBe(5)
+      expect(definition.stateVersion).toBe(6)
     } finally {
       await fiber.dispose()
     }
@@ -175,7 +251,13 @@ describe('plugin registration', () => {
       offPeak: { inputPerM: 4.5, cacheReadPerM: 0.15, outputPerM: 13.5 },
       peak: { inputPerM: 9, cacheReadPerM: 0.3, outputPerM: 27 },
     })
+    expect(config.requestPrices).toEqual({ search: 0.005, fetch: 0.005 })
     expect(config.peakHours).toEqual([[540, 720], [840, 1080]])
     expect(config.utcOffsetMinutes).toBe(480)
+  })
+
+  it('fills the missing half of a partial request price override', () => {
+    const config = Config({ requestPrices: { search: 0.01 } } as Config)
+    expect(config.requestPrices).toEqual({ search: 0.01, fetch: 0.005 })
   })
 })

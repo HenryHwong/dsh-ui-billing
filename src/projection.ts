@@ -1,12 +1,12 @@
 /**
  * The `billing` projection unit owned by the plugin: a pure fold of
- * `assistant/message` usage records into whole-log cost and unpriced-token
- * totals. Each usage-reporting step is priced by its assembled message's
- * `source.model` against the price table captured at composition load; a
- * model without an entry (or a tier without a price for the usage instant)
- * contributes its tokens to `unpricedTokens` instead of pretending they are
- * free. The provider output figure already includes reasoning tokens, so only
- * the four billed usage fields are priced.
+ * `assistant/message` usage records and billable web tool calls into whole-log
+ * cost and unpriced-token totals. Each usage-reporting step is priced by its
+ * assembled message's `source.model` against the price table captured at
+ * composition load; a model without an entry (or a tier without a price for the
+ * usage instant) contributes its tokens to `unpricedTokens` instead of
+ * pretending they are free. The provider output figure already includes
+ * reasoning tokens, so only the four billed usage fields are priced.
  *
  * @module @huanghanheng/dsh-ui-billing/projection
  */
@@ -17,14 +17,25 @@ import type { SessionEvent } from '@deepseek-ai/dsh-session'
 
 /** Whole-log cost figures (the wire view is exactly these totals). */
 export interface BillingTotals {
-  /** Accumulated cost in CNY over priced usage-reporting steps. */
+  /** Accumulated cost in CNY over priced usage-reporting steps and billable web requests. */
   cost: number
   /** Tokens from usage-reporting steps whose model had no configured price. */
   unpricedTokens: number
 }
 
-/** Fold state: the totals themselves (plain JSON per the unit contract). */
-export type BillingState = BillingTotals
+/** A billable web tool call whose fee waits for its result. */
+interface PendingRequests {
+  /** Billable request kind. */
+  tool: keyof RequestPrice
+  /** Requests this call dispatches. */
+  requests: number
+}
+
+/** Fold state: the totals plus the calls still awaiting a result. */
+export interface BillingState extends BillingTotals {
+  /** Web tool calls with no result yet, keyed by call id. */
+  pending: Record<string, PendingRequests>
+}
 
 /** Per-million-token price of one model, in CNY. */
 export interface ModelPrice {
@@ -46,10 +57,20 @@ export interface TieredModelPrice {
   offPeak?: ModelPrice
 }
 
+/** Per-successful-request price of the billable web tools, in CNY. */
+export interface RequestPrice {
+  /** CNY per successful Search request (one query). */
+  search: number
+  /** CNY per successful Fetch request. */
+  fetch: number
+}
+
 /** Fully resolved billing configuration — the plugin's defaults already applied. */
 export interface ResolvedBillingConfig {
   /** CNY-per-million-token prices by model id; models without an entry count as unpriced. */
   prices: Record<string, TieredModelPrice>
+  /** CNY per successful web request, by billable tool. */
+  requestPrices: RequestPrice
   /** Peak-hour windows, each `[start, end]` in minutes since midnight of the price clock. */
   peakHours: [number, number][]
   /** Fixed UTC offset of the price clock in minutes. */
@@ -66,9 +87,20 @@ declare module '@deepseek-ai/dsh-session-projection/types' {
   }
 }
 
-const billingSchema = z.object({
+const billingViewSchema = z.object({
   cost: z.number().nonnegative(),
   unpricedTokens: z.number().int().nonnegative(),
+}).strict()
+
+const pendingRequestsSchema = z.object({
+  tool: z.enum(['search', 'fetch']),
+  requests: z.number().int().positive(),
+}).strict()
+
+const billingStateSchema = z.object({
+  cost: z.number().nonnegative(),
+  unpricedTokens: z.number().int().nonnegative(),
+  pending: z.record(z.string(), pendingRequestsSchema).default({}),
 }).strict()
 
 /** Local minutes-since-midnight of a UTC epoch-millisecond instant on the price clock. */
@@ -134,13 +166,43 @@ export function usageCost(usage: unknown, price: ModelPrice): number {
   return cost / 1_000_000
 }
 
+const WEB_TOOL: Record<string, PendingRequests['tool']> = {
+  web_search: 'search',
+  web_fetch: 'fetch',
+}
+
+/** Distinct queries one `web_search` call dispatches; the tool drops exact duplicates before its provider calls. */
+function searchQueryCount(args: string): number {
+  try {
+    const { queries } = JSON.parse(args) as { queries?: unknown }
+    if (!Array.isArray(queries)) return 0
+    return new Set(queries.filter(query => typeof query === 'string' && query.trim().length > 0)).size
+  } catch {
+    return 0
+  }
+}
+
+function requestCount(tool: PendingRequests['tool'], args: string): number {
+  return tool === 'search' ? searchQueryCount(args) : 1
+}
+
+/** Whether a search result carries content; the provider bills only non-empty results.
+ * @param meta - the tool result's opaque presentation payload.
+ * @returns true when at least one source or a provider answer is present.
+ */
+function searchReturnedResults(meta: unknown): boolean {
+  if (typeof meta !== 'object' || meta === null) return false
+  const { sources, answer } = meta as { sources?: unknown; answer?: unknown }
+  return (Array.isArray(sources) && sources.length > 0) || (typeof answer === 'string' && answer.length > 0)
+}
+
 /** The `billing` unit with its client view present — the shape the projection registry's `register` requires. */
 export type BillingProjectionDefinition =
   & Omit<ProjectionDefinition<'billing', BillingState>, 'wire'>
   & { wire: NonNullable<ProjectionDefinition<'billing', BillingState>['wire']> }
 
 /** The `billing` unit for one resolved price table; the fold is a pure function of committed events.
- * @param config - the resolved price table and peak windows.
+ * @param config - the resolved price table, request prices, and peak windows.
  * @returns the projection definition to register on `ctx.sessionProjections`.
  */
 export function billingProjectionDefinition(config: ResolvedBillingConfig): BillingProjectionDefinition {
@@ -149,25 +211,49 @@ export function billingProjectionDefinition(config: ResolvedBillingConfig): Bill
     // Persisted cache rows are keyed by this version alongside the session and
     // key, so bumping it discards rows folded under older semantics or prices
     // and every session refolds from its log on the next read.
-    stateVersion: 5,
-    stateSchema: billingSchema,
-    init: (): BillingState => ({ cost: 0, unpricedTokens: 0 }),
+    stateVersion: 6,
+    stateSchema: billingStateSchema,
+    init: (): BillingState => ({ cost: 0, unpricedTokens: 0, pending: {} }),
     apply: (state: BillingState, event: SessionEvent): BillingState => {
-      if (event.type !== 'assistant/message') return state
-      const usage = event.data.usage
-      if (usage === undefined) return state
-      const model = event.data.message.source?.model
-      const tier = typeof model === 'string' ? config.prices?.[model] : undefined
-      const price = tier === undefined ? undefined : priceFor(tier, event.time, config)
-      if (price === undefined) {
-        const tokens = usageTokens(usage)
-        return tokens === 0 ? state : { ...state, unpricedTokens: state.unpricedTokens + tokens }
+      if (event.type === 'assistant/message') {
+        const usage = event.data.usage
+        if (usage === undefined) return state
+        const model = event.data.message.source?.model
+        const tier = typeof model === 'string' ? config.prices?.[model] : undefined
+        const price = tier === undefined ? undefined : priceFor(tier, event.time, config)
+        if (price === undefined) {
+          const tokens = usageTokens(usage)
+          return tokens === 0 ? state : { ...state, unpricedTokens: state.unpricedTokens + tokens }
+        }
+        const cost = usageCost(usage, price)
+        return cost === 0 ? state : { ...state, cost: state.cost + cost }
       }
-      const cost = usageCost(usage, price)
-      return cost === 0 ? state : { ...state, cost: state.cost + cost }
+      if (event.type === 'tool/call') {
+        const tool = WEB_TOOL[event.data.name]
+        if (tool === undefined) return state
+        const requests = requestCount(tool, event.data.arguments)
+        if (requests === 0) return state
+        return { ...state, pending: { ...state.pending, [event.data.callId]: { tool, requests } } }
+      }
+      if (event.type === 'tool/result') {
+        const callId = event.data.message.toolCallId
+        const pending = state.pending[callId]
+        if (pending === undefined) return state
+        const remaining = { ...state.pending }
+        delete remaining[callId]
+        const failed = event.data.message.isError === true || event.data.error !== undefined
+        if (failed || (pending.tool === 'search' && !searchReturnedResults(event.data.meta))) {
+          return { ...state, pending: remaining }
+        }
+        const fee = pending.requests * config.requestPrices[pending.tool]
+        return fee === 0
+          ? { ...state, pending: remaining }
+          : { ...state, cost: state.cost + fee, pending: remaining }
+      }
+      return state
     },
     wire: {
-      viewSchema: billingSchema,
+      viewSchema: billingViewSchema,
       view: (state: BillingState): BillingTotals => ({ cost: state.cost, unpricedTokens: state.unpricedTokens }),
     },
   }

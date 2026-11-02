@@ -10,7 +10,7 @@
  */
 import type { Context } from '@deepseek-ai/cordis';
 import z from '@deepseek-ai/schemastery';
-import type { TieredModelPrice } from './projection.ts';
+import type { RequestPrice, TieredModelPrice } from './projection.ts';
 /** Cordis plugin name. */
 export declare const name = "ui-billing";
 /** Required services: connection (endpoint transport) and settings (provider facts); session projections are probed dynamically. */
@@ -21,6 +21,8 @@ export declare const BALANCE_PATH = "/api/billing.balance";
 export interface Config {
     /** CNY-per-million-token prices by model id; missing models count as unpriced. */
     prices: Record<string, TieredModelPrice>;
+    /** CNY per successful web request, by billable tool. */
+    requestPrices: RequestPrice;
     /** Peak-hour windows, each `[start, end]` in minutes since midnight of the price clock. */
     peakHours: [number, number][];
     /** Fixed UTC offset of the price clock in minutes. */
@@ -28,7 +30,8 @@ export interface Config {
 }
 /** Loader schema; a missing field falls back to the shipped defaults. The
  * price table passes through `z.any()` because its nested shape is the
- * deployment's own (the fold reads it defensively). The default peak windows
+ * deployment's own (the fold reads it defensively); the per-request prices are
+ * a fixed pair, so each is validated independently. The default peak windows
  * are the official Beijing workday schedule (09:00-12:00, 14:00-18:00); the
  * window model cannot exclude weekends, so deployments may clear `peakHours`
  * to price everything off-peak. */

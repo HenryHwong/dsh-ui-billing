@@ -12,7 +12,7 @@
 
 /** Whole-log cost projection for one session, in CNY. */
 export interface BillingProjection {
-  /** Accumulated cost in CNY over every usage-reporting step whose model has a configured price. */
+  /** Accumulated cost in CNY over every priced usage-reporting step and billable web request. */
   cost: number
   /**
    * Tokens whose usage settled while their model had no configured price.
@@ -42,10 +42,20 @@ export interface TieredModelPrice {
   offPeak?: ModelPrice
 }
 
+/** Per-successful-request price of the billable web tools, in CNY. */
+export interface RequestPrice {
+  /** CNY per successful Search request (one query). */
+  search: number
+  /** CNY per successful Fetch request. */
+  fetch: number
+}
+
 /** Billing configuration; prices are the deployment's responsibility. */
 export interface BillingConfig {
   /** CNY-per-million-token prices by model id; models without an entry count as unpriced. */
   prices?: Record<string, TieredModelPrice>
+  /** CNY per successful web request, by billable tool. */
+  requestPrices?: RequestPrice
   /** Peak-hour windows, each `[start, end]` in minutes since midnight of the price clock. */
   peakHours?: [number, number][]
   /** Fixed UTC offset of the price clock in minutes. */

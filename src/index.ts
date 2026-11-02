@@ -14,7 +14,7 @@ import z from '@deepseek-ai/schemastery'
 import { LlmError, QUOTA_EXCEEDED_CODE } from '@deepseek-ai/dsh-llm'
 import { fetchBalance, resolveBalanceRequest } from './balance.ts'
 import { billingProjectionDefinition } from './projection.ts'
-import type { ResolvedBillingConfig, TieredModelPrice } from './projection.ts'
+import type { RequestPrice, ResolvedBillingConfig, TieredModelPrice } from './projection.ts'
 import { registerPostEndpoint } from './seams/connection.ts'
 
 /** Cordis plugin name. */
@@ -59,10 +59,19 @@ const DEFAULT_PRICES: Record<string, TieredModelPrice> = {
   },
 }
 
+/**
+ * Default CNY price of one successful DeepSeek Search / Fetch request, the
+ * official ¥5 per 1,000 successful requests. A failed, empty, or timed-out
+ * request is not billed, so the fold charges only a result that proves one.
+ */
+const DEFAULT_REQUEST_PRICES: RequestPrice = { search: 0.005, fetch: 0.005 }
+
 /** Billing configuration as validated and defaulted by the Loader. */
 export interface Config {
   /** CNY-per-million-token prices by model id; missing models count as unpriced. */
   prices: Record<string, TieredModelPrice>
+  /** CNY per successful web request, by billable tool. */
+  requestPrices: RequestPrice
   /** Peak-hour windows, each `[start, end]` in minutes since midnight of the price clock. */
   peakHours: [number, number][]
   /** Fixed UTC offset of the price clock in minutes. */
@@ -71,12 +80,17 @@ export interface Config {
 
 /** Loader schema; a missing field falls back to the shipped defaults. The
  * price table passes through `z.any()` because its nested shape is the
- * deployment's own (the fold reads it defensively). The default peak windows
+ * deployment's own (the fold reads it defensively); the per-request prices are
+ * a fixed pair, so each is validated independently. The default peak windows
  * are the official Beijing workday schedule (09:00-12:00, 14:00-18:00); the
  * window model cannot exclude weekends, so deployments may clear `peakHours`
  * to price everything off-peak. */
 export const Config: z<Config> = z.object({
   prices: z.any().default(DEFAULT_PRICES),
+  requestPrices: z.object({
+    search: z.number().min(0).default(DEFAULT_REQUEST_PRICES.search),
+    fetch: z.number().min(0).default(DEFAULT_REQUEST_PRICES.fetch),
+  }).default(DEFAULT_REQUEST_PRICES),
   peakHours: z.any().default([[540, 720], [840, 1080]]),
   utcOffsetMinutes: z.number().step(1).default(480),
 })
@@ -86,6 +100,7 @@ function resolveBillingConfig(config: Config | undefined): ResolvedBillingConfig
   const resolved = Config((config ?? {}) as Config)
   return {
     prices: resolved.prices,
+    requestPrices: resolved.requestPrices,
     peakHours: resolved.peakHours,
     utcOffsetMinutes: resolved.utcOffsetMinutes,
   }

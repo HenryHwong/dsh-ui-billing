@@ -1,25 +1,35 @@
 /**
  * The `billing` projection unit owned by the plugin: a pure fold of
- * `assistant/message` usage records into whole-log cost and unpriced-token
- * totals. Each usage-reporting step is priced by its assembled message's
- * `source.model` against the price table captured at composition load; a
- * model without an entry (or a tier without a price for the usage instant)
- * contributes its tokens to `unpricedTokens` instead of pretending they are
- * free. The provider output figure already includes reasoning tokens, so only
- * the four billed usage fields are priced.
+ * `assistant/message` usage records and billable web tool calls into whole-log
+ * cost and unpriced-token totals. Each usage-reporting step is priced by its
+ * assembled message's `source.model` against the price table captured at
+ * composition load; a model without an entry (or a tier without a price for the
+ * usage instant) contributes its tokens to `unpricedTokens` instead of
+ * pretending they are free. The provider output figure already includes
+ * reasoning tokens, so only the four billed usage fields are priced.
  *
  * @module @huanghanheng/dsh-ui-billing/projection
  */
 import type { ProjectionDefinition } from '@deepseek-ai/dsh-session-projection';
 /** Whole-log cost figures (the wire view is exactly these totals). */
 export interface BillingTotals {
-    /** Accumulated cost in CNY over priced usage-reporting steps. */
+    /** Accumulated cost in CNY over priced usage-reporting steps and billable web requests. */
     cost: number;
     /** Tokens from usage-reporting steps whose model had no configured price. */
     unpricedTokens: number;
 }
-/** Fold state: the totals themselves (plain JSON per the unit contract). */
-export type BillingState = BillingTotals;
+/** A billable web tool call whose fee waits for its result. */
+interface PendingRequests {
+    /** Billable request kind. */
+    tool: keyof RequestPrice;
+    /** Requests this call dispatches. */
+    requests: number;
+}
+/** Fold state: the totals plus the calls still awaiting a result. */
+export interface BillingState extends BillingTotals {
+    /** Web tool calls with no result yet, keyed by call id. */
+    pending: Record<string, PendingRequests>;
+}
 /** Per-million-token price of one model, in CNY. */
 export interface ModelPrice {
     /** CNY per million uncached input tokens. */
@@ -38,10 +48,19 @@ export interface TieredModelPrice {
     /** Price outside peak hours. */
     offPeak?: ModelPrice;
 }
+/** Per-successful-request price of the billable web tools, in CNY. */
+export interface RequestPrice {
+    /** CNY per successful Search request (one query). */
+    search: number;
+    /** CNY per successful Fetch request. */
+    fetch: number;
+}
 /** Fully resolved billing configuration — the plugin's defaults already applied. */
 export interface ResolvedBillingConfig {
     /** CNY-per-million-token prices by model id; models without an entry count as unpriced. */
     prices: Record<string, TieredModelPrice>;
+    /** CNY per successful web request, by billable tool. */
+    requestPrices: RequestPrice;
     /** Peak-hour windows, each `[start, end]` in minutes since midnight of the price clock. */
     peakHours: [number, number][];
     /** Fixed UTC offset of the price clock in minutes. */
@@ -82,8 +101,9 @@ export type BillingProjectionDefinition = Omit<ProjectionDefinition<'billing', B
     wire: NonNullable<ProjectionDefinition<'billing', BillingState>['wire']>;
 };
 /** The `billing` unit for one resolved price table; the fold is a pure function of committed events.
- * @param config - the resolved price table and peak windows.
+ * @param config - the resolved price table, request prices, and peak windows.
  * @returns the projection definition to register on `ctx.sessionProjections`.
  */
 export declare function billingProjectionDefinition(config: ResolvedBillingConfig): BillingProjectionDefinition;
+export {};
 //# sourceMappingURL=projection.d.ts.map
