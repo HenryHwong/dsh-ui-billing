@@ -26,7 +26,7 @@
 | `deepseek-v4-pro` | 4.5 | 0.15 | 13.5 |
 | `deepseek-v4-flash-vision-exp` | 1 | 0.02 | 4 |
 
-`deepseek-chat` / `deepseek-reasoner` 保留 V3 时代锚点（2/0.5/8 与 4/1/16）以覆盖旧 usage 记录；现行 API 目录只有 V4 模型。`deepseek-flash` 是当前模型 ID（DeepSeek-V4.1-Flash），已下线的旧名 `deepseek-v4-flash` / `deepseek-v4-flash-vision-exp` 请求仍由该模型承接、按 Flash 价计费。没有价格条目的模型，其 token 计入 `unpricedTokens` 而不是假装免费，这样 GUI 可以放心显示"费用"而无需假装未知定价的模型免费。峰谷计价默认开启：`peakHours` 默认是官方高峰窗口 `[[540, 720], [840, 1080]]`（价格时钟零点起算的分钟），`utcOffsetMinutes` 默认 480（北京时间）；时间窗模型无法排除周末，需要精确周末空闲价时清空 `peakHours` 或自行覆盖。Search 与 Fetch 按成功请求计费，每 1,000 次 5 元（¥0.005/次；官方自北京时间 2026-11-01 00:00 起对 Harness 的 Server 端工具调用收费）。折叠按 `web_search` 调用中去重后的 query 数、以及成功的 `web_fetch` 调用各计一次请求；失败调用、以及既无 sources 也无 answer 的搜索不计费——官方规则排除失败、无结果与超时。使用非 DeepSeek 的搜索或抓取 provider 时，日志无法区分，应把对应工具的单价设为 0。
+`deepseek-chat` / `deepseek-reasoner` 保留 V3 时代锚点（2/0.5/8 与 4/1/16）以覆盖旧 usage 记录；现行 API 目录只有 V4 模型。`deepseek-flash` 是当前模型 ID（DeepSeek-V4.1-Flash），已下线的旧名 `deepseek-v4-flash` / `deepseek-v4-flash-vision-exp` 请求仍由该模型承接、按 Flash 价计费。没有价格条目的模型，其 token 计入 `unpricedTokens` 而不是假装免费，这样 GUI 可以放心显示"费用"而无需假装未知定价的模型免费。峰谷计价默认开启：`peakHours` 默认是官方高峰窗口 `[[540, 720], [840, 1080]]`（价格时钟零点起算的分钟），`utcOffsetMinutes` 默认 480（北京时间）；时间窗模型无法排除周末，需要精确周末空闲价时清空 `peakHours` 或自行覆盖。Search 与 Fetch 的计费取决于所选 web provider。直连 DeepSeek Search / Fetch API 仍为每 1,000 次成功请求 5 元（¥0.005/次）；模型触发的服务端搜索/抓取工具调用自北京时间 2026-11-18 12:00 起免费，只按模型 Token 计费；本地 `http` 抓取则根本不发 DeepSeek web 请求。计费折叠只对 `deepseek-search-api` 与 `deepseek-fetch-api` 应用 `requestPrices`；`searchProvider` 为 `deepseek-official`（服务端搜索）或 `fetchProvider` 为 `http`（本地抓取）时记 0。直连搜索按去重后的 query 数计次，失败调用、以及既无 sources 也无 answer 的搜索不计费——官方规则排除失败、无结果与超时。`web` 条目的 provider 选择在组合加载时读取，切换后需重载插件，控件里的请求单价才会跟随。未显式设置 provider（自动选择）以及其他 provider 仍按配置价计费，因为控件无法知道自动选择会落到哪个 provider；使用非 DeepSeek provider 的部署可把对应工具单价设为 0。
 
 价格是部署方的责任，必须跟随 provider 的现行价目表——用插件 `config.prices` 整体覆盖默认表、用 `config.requestPrices` 覆盖请求单价：
 
@@ -45,7 +45,7 @@
     utcOffsetMinutes: 480
 ```
 
-投影的 `stateVersion` 在折叠语义、默认模型价格表或默认请求单价变化时升版，因此 harness 投影缓存会丢弃旧价格表折叠的行并整篇重算——历史对话总是按当前价格表一致地重计价。
+投影的 `stateVersion` 在折叠语义、默认模型价格表或请求单价的 provider 映射变化时升版，因此 harness 投影缓存会丢弃旧价格表折叠的行并整篇重算——历史对话总是按当前价格表一致地重计价。
 
 ## 安全
 
@@ -131,6 +131,8 @@ pnpm build                   # tsc 产出 lib/types + tsdown 打包节点半端
 - 未指定 provider 时余额行显示第一个 provider 路由的余额（默认 `deepseek-official`）；多 provider 部署暂不能从控件选择路由（通道已接受 `provider`，未来的选择器只是纯客户端改动）。
 - 默认价格表是官方现行 V4 价目表的静态快照（含北京工作日峰谷窗口）。provider 改价后，部署方必须用 `config.prices` 覆盖——请对照 provider 现行价目表核对。
 - 按次费用来自工具日志：多 query 的 `web_search` 只要合并结果非空就按全部 query 计费，即使其中某个 query 没有结果；失败的 `web_search` / `web_fetch` 调用不计费，即使其中部分请求已经成功。
+- 服务端搜索 provider 每个 query 跑一次辅助模型轮次，该轮次的 token 用量不写入会话日志，控件无法计价：请求费为 0，只计主对话 token。
+- web provider 选择在插件加载时读取；在设置页切换 provider 后，下一次 web 调用立即换 provider，但控件的请求计价要等插件重载。
 - 不单独建模 provider 的 reasoning 附加费：适配器报告的 `outputTokens` 已包含 reasoning token，因此只对四个计费字段计价。
 
 ## 许可
