@@ -1,10 +1,10 @@
 /**
  * Billing surface plugin, node half: registers the `billing` session
- * projection (whole-log CNY cost against the price table captured at
- * composition load) and serves the provider account balance to the browser
- * half over the `/api/billing.balance` endpoint. The browser half ships via
- * exports["./client"], discovered through the package.json `dsh.client`
- * declaration.
+ * projection (whole-log CNY cost against the price table and web provider
+ * selection captured at composition load) and serves the provider account
+ * balance to the browser half over the `/api/billing.balance` endpoint. The
+ * browser half ships via exports["./client"], discovered through the
+ * package.json `dsh.client` declaration.
  *
  * @module @huanghanheng/dsh-ui-billing
  */
@@ -16,6 +16,7 @@ import { fetchBalance, resolveBalanceRequest } from './balance.ts'
 import { billingProjectionDefinition } from './projection.ts'
 import type { RequestPrice, ResolvedBillingConfig, TieredModelPrice } from './projection.ts'
 import { registerPostEndpoint } from './seams/connection.ts'
+import { settingsSection } from './seams/settings.ts'
 
 /** Cordis plugin name. */
 export const name = 'ui-billing'
@@ -60,17 +61,38 @@ const DEFAULT_PRICES: Record<string, TieredModelPrice> = {
 }
 
 /**
- * Default CNY price of one successful DeepSeek Search / Fetch request, the
- * official ¥5 per 1,000 successful requests. A failed, empty, or timed-out
- * request is not billed, so the fold charges only a result that proves one.
+ * Default CNY price of one successful direct DeepSeek Search / Fetch API
+ * request, the official ¥5 per 1,000 successful requests. The server-side
+ * search and local fetch providers do not call these APIs and are priced at
+ * zero by `billableRequestPrices`.
  */
 const DEFAULT_REQUEST_PRICES: RequestPrice = { search: 0.005, fetch: 0.005 }
+
+/** Configured web provider ids that decide whether a request fee applies. */
+interface WebProviderSelection {
+  searchProvider?: string
+  fetchProvider?: string
+}
+
+const SERVER_SIDE_SEARCH_PROVIDER = 'deepseek-official'
+const LOCAL_FETCH_PROVIDER = 'http'
+
+/** Request fees apply only to the direct DeepSeek APIs; the server-side search and local fetch providers are free. */
+function billableRequestPrices(
+  providers: WebProviderSelection | undefined,
+  prices: RequestPrice,
+): RequestPrice {
+  return {
+    search: providers?.searchProvider === SERVER_SIDE_SEARCH_PROVIDER ? 0 : prices.search,
+    fetch: providers?.fetchProvider === LOCAL_FETCH_PROVIDER ? 0 : prices.fetch,
+  }
+}
 
 /** Billing configuration as validated and defaulted by the Loader. */
 export interface Config {
   /** CNY-per-million-token prices by model id; missing models count as unpriced. */
   prices: Record<string, TieredModelPrice>
-  /** CNY per successful web request, by billable tool. */
+  /** CNY per successful direct DeepSeek Search / Fetch API request, by tool. */
   requestPrices: RequestPrice
   /** Peak-hour windows, each `[start, end]` in minutes since midnight of the price clock. */
   peakHours: [number, number][]
@@ -96,11 +118,14 @@ export const Config: z<Config> = z.object({
 })
 
 /** Resolve the plugin's config to the projection's closed form. */
-function resolveBillingConfig(config: Config | undefined): ResolvedBillingConfig {
+function resolveBillingConfig(
+  config: Config | undefined,
+  providers: WebProviderSelection | undefined,
+): ResolvedBillingConfig {
   const resolved = Config((config ?? {}) as Config)
   return {
     prices: resolved.prices,
-    requestPrices: resolved.requestPrices,
+    requestPrices: billableRequestPrices(providers, resolved.requestPrices),
     peakHours: resolved.peakHours,
     utcOffsetMinutes: resolved.utcOffsetMinutes,
   }
@@ -135,7 +160,7 @@ function errorStatus(error: unknown): number {
  * mounts the projection registry, the `billing` cost unit (its registration is
  * an effect on this fiber, so unloading removes the key).
  * @param ctx - registrant context carrying the connection and settings services.
- * @param config - the deployment's price table and peak windows.
+ * @param config - the deployment's price table, request prices, and peak windows.
  */
 export function apply(ctx: Context, config?: Config): void {
   const endpoint = async (request: Request): Promise<Response> => {
@@ -155,5 +180,8 @@ export function apply(ctx: Context, config?: Config): void {
   registerPostEndpoint(ctx, BALANCE_PATH, endpoint)
 
   const projections = ctx.get('sessionProjections')
-  if (projections !== undefined) projections.register(billingProjectionDefinition(resolveBillingConfig(config)))
+  if (projections !== undefined) {
+    const providers = settingsSection<WebProviderSelection>(ctx, 'web')
+    projections.register(billingProjectionDefinition(resolveBillingConfig(config, providers)))
+  }
 }

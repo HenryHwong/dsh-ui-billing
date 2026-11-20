@@ -57,11 +57,11 @@ export interface TieredModelPrice {
   offPeak?: ModelPrice
 }
 
-/** Per-successful-request price of the billable web tools, in CNY. */
+/** Per-successful-request price of the direct DeepSeek web APIs, in CNY. */
 export interface RequestPrice {
-  /** CNY per successful Search request (one query). */
+  /** CNY per successful direct Search API request (one query). */
   search: number
-  /** CNY per successful Fetch request. */
+  /** CNY per successful direct Fetch API request. */
   fetch: number
 }
 
@@ -69,7 +69,7 @@ export interface RequestPrice {
 export interface ResolvedBillingConfig {
   /** CNY-per-million-token prices by model id; models without an entry count as unpriced. */
   prices: Record<string, TieredModelPrice>
-  /** CNY per successful web request, by billable tool. */
+  /** CNY per successful direct DeepSeek Search / Fetch API request, by billable tool. */
   requestPrices: RequestPrice
   /** Peak-hour windows, each `[start, end]` in minutes since midnight of the price clock. */
   peakHours: [number, number][]
@@ -211,7 +211,7 @@ export function billingProjectionDefinition(config: ResolvedBillingConfig): Bill
     // Persisted cache rows are keyed by this version alongside the session and
     // key, so bumping it discards rows folded under older semantics or prices
     // and every session refolds from its log on the next read.
-    stateVersion: 6,
+    stateVersion: 7,
     stateSchema: billingStateSchema,
     init: (): BillingState => ({ cost: 0, unpricedTokens: 0, pending: {} }),
     apply: (state: BillingState, event: SessionEvent): BillingState => {

@@ -204,22 +204,38 @@ describe('billing fold', () => {
   })
 })
 
+async function registerBilling(web?: { searchProvider?: string; fetchProvider?: string }) {
+  const register = vi.fn((definition: BillingProjectionDefinition) => () => {})
+  const ctx = new Context()
+  ctx.provide('connection', { fetch: { register: vi.fn(() => () => {}) } } as never)
+  ctx.provide('settings', {
+    describe: () => web === undefined ? [] : [{ ns: 'web', value: web }],
+  } as never)
+  ctx.provide('sessionProjections', { register } as never)
+  const fiber = ctx.plugin({ inject, apply })
+  await fiber.await()
+  return {
+    definition: register.mock.calls[0]![0] as BillingProjectionDefinition,
+    register,
+    dispose: () => fiber.dispose(),
+  }
+}
+
+function foldDefinition(definition: BillingProjectionDefinition, events: SessionEvent[]) {
+  let state = emptyState(definition)
+  for (const event of events) state = definition.apply(state, event)
+  return state
+}
+
 describe('plugin registration', () => {
   it('registers the billing unit when the composition mounts the projection registry', async () => {
-    const register = vi.fn((definition: { key: string; stateVersion: number }) => () => {})
-    const ctx = new Context()
-    ctx.provide('connection', { fetch: { register: vi.fn(() => () => {}) } } as never)
-    ctx.provide('settings', { get: () => ({}) } as never)
-    ctx.provide('sessionProjections', { register } as never)
-    const fiber = ctx.plugin({ inject, apply })
-    await fiber.await()
+    const { definition, register, dispose } = await registerBilling()
     try {
       expect(register).toHaveBeenCalledTimes(1)
-      const definition = register.mock.calls[0]![0]
       expect(definition.key).toBe('billing')
-      expect(definition.stateVersion).toBe(6)
+      expect(definition.stateVersion).toBe(7)
     } finally {
-      await fiber.dispose()
+      await dispose()
     }
   })
 
@@ -259,5 +275,51 @@ describe('plugin registration', () => {
   it('fills the missing half of a partial request price override', () => {
     const config = Config({ requestPrices: { search: 0.01 } } as Config)
     expect(config.requestPrices).toEqual({ search: 0.01, fetch: 0.005 })
+  })
+})
+
+describe('request pricing by web provider', () => {
+  const requests: SessionEvent[] = [
+    toolCall(0, 's1', 'web_search', { queries: ['a'] }),
+    toolResult(1, 's1', { sources: [{ url: 'https://a.test' }] }),
+    toolCall(2, 'f1', 'web_fetch', { url: 'https://a.test' }),
+    toolResult(3, 'f1', { url: 'https://a.test', statusCode: 200 }),
+  ]
+
+  async function expectRequestCost(
+    providers: { searchProvider?: string; fetchProvider?: string },
+    expected: number,
+  ) {
+    const { definition, dispose } = await registerBilling(providers)
+    try {
+      expect(foldDefinition(definition, requests).cost).toBeCloseTo(expected, 10)
+    } finally {
+      await dispose()
+    }
+  }
+
+  it('charges the direct Search and Fetch APIs', async () => {
+    await expectRequestCost({
+      searchProvider: 'deepseek-search-api',
+      fetchProvider: 'deepseek-fetch-api',
+    }, 0.01)
+  })
+
+  it('charges nothing for the server-side search and local fetch providers', async () => {
+    await expectRequestCost({
+      searchProvider: 'deepseek-official',
+      fetchProvider: 'http',
+    }, 0)
+  })
+
+  it('keeps the fetch fee when only search is server-side', async () => {
+    await expectRequestCost({ searchProvider: 'deepseek-official' }, 0.005)
+  })
+
+  it('keeps the configured request prices for an unknown provider', async () => {
+    await expectRequestCost({
+      searchProvider: 'custom-search',
+      fetchProvider: 'custom-fetch',
+    }, 0.01)
   })
 })
