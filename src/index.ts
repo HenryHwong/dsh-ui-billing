@@ -82,8 +82,11 @@ function billableRequestPrices(
   providers: WebProviderSelection | undefined,
   prices: RequestPrice,
 ): RequestPrice {
+  // An unset provider is automatic: on the DeepSeek routes this widget prices,
+  // search falls back to the server-side provider, whose tool call is free.
+  const searchPinned = providers?.searchProvider
   return {
-    search: providers?.searchProvider === SERVER_SIDE_SEARCH_PROVIDER ? 0 : prices.search,
+    search: searchPinned === undefined || searchPinned === SERVER_SIDE_SEARCH_PROVIDER ? 0 : prices.search,
     fetch: providers?.fetchProvider === LOCAL_FETCH_PROVIDER ? 0 : prices.fetch,
   }
 }
@@ -149,7 +152,7 @@ async function requestedProvider(request: Request): Promise<string> {
 /** HTTP status for one failed read; provider codes keep their transport meaning. */
 function errorStatus(error: unknown): number {
   const code = error instanceof LlmError ? error.code : undefined
-  if (code === 'MISSING_CREDENTIAL' || code === 'AUTH') return 401
+  if (code === 'MISSING_CREDENTIAL' || code === 'INVALID_CREDENTIAL' || code === 'AUTH') return 401
   if (code === QUOTA_EXCEEDED_CODE || code === 'RATE_LIMIT') return 429
   if (code === 'INVALID_REQUEST') return 400
   return 502

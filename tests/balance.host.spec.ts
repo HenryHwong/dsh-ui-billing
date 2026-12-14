@@ -6,16 +6,16 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
-import SettingsForms from '@deepseek-ai/dsh-settings'
-import { createLaunchEnvironmentSnapshot } from '@deepseek-ai/dsh-launch-environment'
+import { credentialRef } from '@deepseek-ai/dsh-credentials'
+import { DeepSeekAuthError } from '@deepseek-ai/dsh-deepseek-auth'
 import { LlmError, QUOTA_EXCEEDED_CODE } from '@deepseek-ai/dsh-llm'
 import { fetchBalance, resolveBalanceRequest } from '../src/balance.ts'
 import type { BalanceRequest } from '../src/balance.ts'
 
 const request: BalanceRequest = {
   provider: 'deepseek-official',
-  baseURL: 'https://api.deepseek.com',
-  apiKey: 'sk-test',
+  endpoint: 'https://api.deepseek.com/user/balance',
+  headers: { authorization: 'Bearer sk-test' },
   userId: 'u-1',
 }
 
@@ -165,75 +165,85 @@ describe('fetchBalance', () => {
 })
 
 describe('resolveBalanceRequest', () => {
-  function contextWith(options: {
-    settingsSection?: object
-    credentialValue?: string
-    ambientKey?: string
+  function contextWith(auth: {
+    candidates?: () => unknown[]
+    authorize?: () => Promise<unknown>
   }): Context {
     const ctx = new Context()
-    ctx.provide('settings', {
-      describe: () => (options.settingsSection === undefined
-        ? []
-        : [{ ns: 'llm-deepseek', value: options.settingsSection }]),
-    } as unknown as SettingsForms)
-    if (options.credentialValue !== undefined) {
-      ctx.provide('credentials', {
-        resolve: async () => ({ value: options.credentialValue }),
-      } as never)
-    }
-    if (options.ambientKey !== undefined) {
-      ctx.provide('launchEnvironment', createLaunchEnvironmentSnapshot([
-        { source: 'process', values: { DEEPSEEK_API_KEY: options.ambientKey } },
-      ]))
-    }
+    ctx.provide('deepseekAuth', {
+      candidates: auth.candidates ?? (() => []),
+      authorize: auth.authorize ?? (async () => undefined),
+    } as never)
     return ctx
   }
 
-  it('resolves the endpoint from the provider entry config and the credential seam', async () => {
-    const ctx = contextWith({
-      settingsSection: { baseURL: 'https://gateway.example' },
-      credentialValue: 'sk-cred',
-    })
+  it('authorizes the read through the DeepSeek authentication service', async () => {
+    const authorize = vi.fn(async () => ({
+      kind: 'api-key',
+      endpoint: 'https://api.deepseek.com/user/balance',
+      headers: { authorization: 'Bearer sk-cred' },
+      reference: credentialRef('DEEPSEEK_API_KEY'),
+    }))
+    const ctx = contextWith({ authorize })
     const resolved = await resolveBalanceRequest(ctx, 'deepseek-official')
     expect(resolved).toMatchObject({
       provider: 'deepseek-official',
-      baseURL: 'https://gateway.example',
-      apiKey: 'sk-cred',
+      endpoint: 'https://api.deepseek.com/user/balance',
+      headers: { authorization: 'Bearer sk-cred' },
     })
     expect(resolved.userId.length).toBeGreaterThan(0)
+    expect(authorize).toHaveBeenCalledWith(expect.objectContaining({
+      consumer: 'ui-billing',
+      accepts: ['api-key'],
+      billing: 'api-key',
+      destination: { path: '/user/balance' },
+    }), undefined)
   })
 
-  it('falls back to the launch environment when the credential seam is absent', async () => {
-    const ctx = contextWith({ ambientKey: 'sk-ambient' })
-    const resolved = await resolveBalanceRequest(ctx, 'deepseek-official')
-    expect(resolved.apiKey).toBe('sk-ambient')
-    expect(resolved.baseURL).toBe('https://api.deepseek.com')
+  it('rejects MISSING_CREDENTIAL when the service releases no credential', async () => {
+    const ctx = contextWith({ authorize: async () => undefined })
+    await expect(resolveBalanceRequest(ctx, 'deepseek-official')).rejects.toMatchObject({
+      code: 'MISSING_CREDENTIAL',
+    })
   })
 
-  it('reads the account root below the Messages mount', async () => {
+  it('names the configured key reference in the missing-credential diagnosis', async () => {
     const ctx = contextWith({
-      settingsSection: { baseURL: 'https://gateway.example/anthropic' },
-      credentialValue: 'sk-cred',
+      candidates: () => [{
+        kind: 'api-key',
+        endpoint: 'https://gateway.example/user/balance',
+        reference: credentialRef('ROUTE_KEY'),
+        configured: async () => false,
+        resolve: async () => undefined,
+      }],
+      authorize: async () => undefined,
     })
-    const resolved = await resolveBalanceRequest(ctx, 'deepseek-official')
-    expect(resolved.baseURL).toBe('https://gateway.example')
+    await expect(resolveBalanceRequest(ctx, 'deepseek-official')).rejects.toMatchObject({
+      code: 'MISSING_CREDENTIAL',
+      message: expect.stringContaining('ROUTE_KEY'),
+    })
   })
 
-  it('rejects MISSING_CREDENTIAL when no key resolves', async () => {
-    vi.stubEnv('DEEPSEEK_API_KEY', '')
-    const ctx = contextWith({})
+  it('rejects INVALID_CREDENTIAL for an unusable key', async () => {
+    const failure = new DeepSeekAuthError('the key is blank', 'INVALID_CREDENTIAL')
+    const ctx = contextWith({ authorize: async () => { throw failure } })
+    await expect(resolveBalanceRequest(ctx, 'deepseek-official')).rejects.toMatchObject({
+      code: 'INVALID_CREDENTIAL',
+      cause: failure,
+    })
+  })
+
+  it('rejects MISSING_CREDENTIAL when the deployment does not resolve', async () => {
+    const ctx = contextWith({
+      authorize: async () => { throw new DeepSeekAuthError('route settings do not resolve', 'UNRESOLVED_CONNECTION') },
+    })
     await expect(resolveBalanceRequest(ctx, 'deepseek-official')).rejects.toMatchObject({
       code: 'MISSING_CREDENTIAL',
     })
-    vi.unstubAllEnvs()
   })
 
-  it('rejects MISSING_CREDENTIAL when the credential seam resolves nothing', async () => {
-    const ctx = new Context()
-    ctx.provide('settings', { describe: () => [] } as unknown as SettingsForms)
-    ctx.provide('credentials', { resolve: async () => undefined } as never)
-    await expect(resolveBalanceRequest(ctx, 'deepseek-official')).rejects.toMatchObject({
-      code: 'MISSING_CREDENTIAL',
-    })
+  it('propagates a credential store failure', async () => {
+    const ctx = contextWith({ authorize: async () => { throw new Error('store down') } })
+    await expect(resolveBalanceRequest(ctx, 'deepseek-official')).rejects.toThrow('store down')
   })
 })

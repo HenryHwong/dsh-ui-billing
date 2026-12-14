@@ -233,7 +233,7 @@ describe('plugin registration', () => {
     try {
       expect(register).toHaveBeenCalledTimes(1)
       expect(definition.key).toBe('billing')
-      expect(definition.stateVersion).toBe(7)
+      expect(definition.stateVersion).toBe(8)
     } finally {
       await dispose()
     }
@@ -314,6 +314,10 @@ describe('request pricing by web provider', () => {
 
   it('keeps the fetch fee when only search is server-side', async () => {
     await expectRequestCost({ searchProvider: 'deepseek-official' }, 0.005)
+  })
+
+  it('prices automatic search at zero and automatic fetch at the configured price', async () => {
+    await expectRequestCost({ fetchProvider: 'deepseek-fetch-api' }, 0.005)
   })
 
   it('keeps the configured request prices for an unknown provider', async () => {

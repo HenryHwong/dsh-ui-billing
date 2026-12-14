@@ -33,7 +33,7 @@ function balanceRequest(body?: string): Request {
   })
 }
 
-async function bench(options: { settingsSection?: object; credentials?: object; fetchResult?: Response } = {}) {
+async function bench(options: { settingsSection?: object; authorize?: () => Promise<unknown>; fetchResult?: Response } = {}) {
   const ctx = new Context()
   context = ctx
   let registered: ConnectionFetchRoute | undefined
@@ -43,10 +43,15 @@ async function bench(options: { settingsSection?: object; credentials?: object; 
   })
   ctx.provide('connection', { fetch: { register } } as unknown as HostConnectionHandle)
   ctx.provide('settings', {
-    describe: () => [{ ns: 'llm-deepseek', value: options.settingsSection }],
+    describe: () => [{ ns: 'web', value: options.settingsSection }],
   } as unknown as SettingsForms)
-  ctx.provide('credentials', options.credentials ?? {
-    resolve: async () => ({ value: 'sk-test' }),
+  ctx.provide('deepseekAuth', {
+    candidates: () => [],
+    authorize: options.authorize ?? (async () => ({
+      kind: 'api-key',
+      endpoint: 'https://api.deepseek.com/user/balance',
+      headers: { authorization: 'Bearer sk-test' },
+    })),
   } as never)
   if (options.fetchResult !== undefined) {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(options.fetchResult))
@@ -104,9 +109,7 @@ describe('ui-billing node half', () => {
   })
 
   it('reports a missing credential as unauthorized', async () => {
-    const { registered } = await bench({
-      credentials: { resolve: async () => undefined } as never,
-    })
+    const { registered } = await bench({ authorize: async () => undefined })
     const response = await registered!.fetch(balanceRequest())
     expect(response.status).toBe(401)
     expect(await response.json()).toMatchObject({ error: { code: 'MISSING_CREDENTIAL' } })
@@ -115,7 +118,7 @@ describe('ui-billing node half', () => {
   it('stringifies a non-Error provider failure', async () => {
     const { registered } = await bench({
       settingsSection: {},
-      credentials: { resolve: async () => { throw 'boom' } } as never,
+      authorize: async () => { throw 'boom' },
     })
     const response = await registered!.fetch(balanceRequest())
     expect(response.status).toBe(502)
