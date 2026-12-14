@@ -65,28 +65,24 @@ The projection's `stateVersion` is bumped whenever the fold semantics, default m
 
 The plugin installs into the web profile like any other DSH bundle; no source edits to the harness checkout are needed.
 
-### Route 1 — bundle install via `dsh plugin` (recommended)
+### Route 1 — Git source (0.3.x, recommended)
 
-This repository is a [DSH bundle](https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/architecture.md): its `package.json` declares `dsh.bundle.patch` → `./cordis.patch.yml`, so the profile plugin manager installs it as a patch layer and the patch inserts the plugin into the web profile's browser roster.
+This repository is a [DSH bundle](https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/architecture.md): its `package.json` declares `dsh.bundle.patch` → `./cordis.patch.yml`, so the profile plugin manager installs it as a patch layer and the patch inserts the plugin into the web profile's browser roster. Build artifacts (`lib/`) are committed, so a pinned Git commit installs as is.
 
 ```sh
-# From the git repository (no npm publish needed):
-dsh plugin --profile web add @huanghanheng/dsh-ui-billing
-
-# Or, once published to npm (shorter spec):
-dsh plugin --profile web add @huanghanheng/dsh-ui-billing
+dsh plugin --profile web add 'git+https://github.com/HenryHwong/dsh-ui-billing.git#3f5abd7c5ae9e1117bdf68bc371dd58924b8073d'
 ```
 
 `dsh plugin` runs `pnpm add` in the profile directory and reconciles `dsh.profile.bundles` automatically: a dependency whose manifest declares `dsh.bundle.patch` joins the layer stack.
 
-### Route 2 — manual npm install
+### Route 2 — legacy npm route (0.2.x only)
 
-The package publishes to npm with build artifacts committed (`lib/`), so it installs like any package:
+The npm package line ends at `0.2.7`, which targets the DSH 0.2.x line; do not use it for 0.3.x:
 
 ```sh
 # In the profile directory the app runs from (or the app itself):
-npm install @huanghanheng/dsh-ui-billing
-# or: pnpm add @huanghanheng/dsh-ui-billing
+npm install @huanghanheng/dsh-ui-billing@^0.2.7
+# or: pnpm add @huanghanheng/dsh-ui-billing@^0.2.7
 ```
 
 A manual `npm install` does **not** add the bundle layer automatically — declare it in the profile manifest so the patch inserts the plugin row:
@@ -94,12 +90,28 @@ A manual `npm install` does **not** add the bundle layer automatically — decla
 ```json
 // $DSH_HOME/profiles/web/package.json
 {
-  "dependencies": { "@huanghanheng/dsh-ui-billing": "^0.3.0" },
+  "dependencies": { "@huanghanheng/dsh-ui-billing": "^0.2.7" },
   "dsh": { "profile": { "bundles": ["@huanghanheng/dsh-ui-billing"] } }
 }
 ```
 
-Or simply run `dsh plugin --profile web add @huanghanheng/dsh-ui-billing`, which performs the install and the bundle-layer reconciliation for you (equivalent to Route 1).
+Or simply run `dsh plugin --profile web add @huanghanheng/dsh-ui-billing@^0.2.7`, which performs the install and the bundle-layer reconciliation for you.
+
+## Market index
+
+`index.json` lists the plugin for DSH Discover with a pinned Git source. After bumping `package.json` and committing, update it with:
+
+```sh
+pnpm market:index
+```
+
+Commit and push `index.json`, then add `https://raw.githubusercontent.com/HenryHwong/dsh-ui-billing/main/index.json` as an index source in Discover. To comment the new version on the Open Plugin Market listing:
+
+```sh
+pnpm market:index --open-issue <issue-number>
+```
+
+`--commit <sha>` pins a specific release commit.
 
 ## Model Experience
 

@@ -65,28 +65,24 @@
 
 插件像其他 DSH bundle 一样安装进 web profile；无需对 harness 检出做任何源码修改。
 
-### 方式一——通过 `dsh plugin` 的 bundle 安装（推荐）
+### 方式一——Git 源（0.3.x，推荐）
 
-本仓库是一个 [DSH bundle](https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/architecture.md)：`package.json` 声明了 `dsh.bundle.patch` → `./cordis.patch.yml`，因此 profile 插件管理器会把它作为补丁层安装，补丁会把插件插入 web profile 的浏览器花名册。
+本仓库是一个 [DSH bundle](https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/architecture.md)：`package.json` 声明了 `dsh.bundle.patch` → `./cordis.patch.yml`，因此 profile 插件管理器会把它作为补丁层安装，补丁会把插件插入 web profile 的浏览器花名册。构建产物（`lib/`）已提交，所以固定 Git 提交可以直接安装。
 
 ```sh
-# 直接从 git 仓库安装（无需发版 npm）：
-dsh plugin --profile web add @huanghanheng/dsh-ui-billing
-
-# 或发布到 npm 后（更短的 spec）：
-dsh plugin --profile web add @huanghanheng/dsh-ui-billing
+dsh plugin --profile web add 'git+https://github.com/HenryHwong/dsh-ui-billing.git#3f5abd7c5ae9e1117bdf68bc371dd58924b8073d'
 ```
 
 `dsh plugin` 在 profile 目录里执行 `pnpm add`，并自动对账 `dsh.profile.bundles`：manifest 声明了 `dsh.bundle.patch` 的依赖会自动加入层栈。
 
-### 方式二——手动 npm 安装
+### 方式二——旧 npm 线（仅 0.2.x）
 
-包发布到 npm，且构建产物（`lib/`）已提交，因此可以像普通包一样安装：
+npm 包线止于 `0.2.7`，面向 DSH 0.2.x；不要用它安装 0.3.x：
 
 ```sh
 # 在应用运行的 profile 目录（或应用本身）里：
-npm install @huanghanheng/dsh-ui-billing
-# 或：pnpm add @huanghanheng/dsh-ui-billing
+npm install @huanghanheng/dsh-ui-billing@^0.2.7
+# 或：pnpm add @huanghanheng/dsh-ui-billing@^0.2.7
 ```
 
 手动 `npm install` **不会**自动加入 bundle 层——需要在 profile manifest 里声明，补丁才会插入插件行：
@@ -94,12 +90,31 @@ npm install @huanghanheng/dsh-ui-billing
 ```json
 // $DSH_HOME/profiles/web/package.json
 {
-  "dependencies": { "@huanghanheng/dsh-ui-billing": "^0.3.0" },
+  "dependencies": { "@huanghanheng/dsh-ui-billing": "^0.2.7" },
   "dsh": { "profile": { "bundles": ["@huanghanheng/dsh-ui-billing"] } }
 }
 ```
 
-或者直接运行 `dsh plugin --profile web add @huanghanheng/dsh-ui-billing`，它会替你完成安装与 bundle 层对账（等价于方式一）。
+或者直接运行 `dsh plugin --profile web add @huanghanheng/dsh-ui-billing@^0.2.7`，它会替你完成安装与 bundle 层对账。
+
+## 市场索引
+
+`index.json` 以固定 Git 源向 DSH Discover 列出本插件。版本号更新并提交后，运行：
+
+```sh
+pnpm market:index
+```
+
+提交并推送 `index.json`，然后在 Discover 中添加索引源：
+`https://raw.githubusercontent.com/HenryHwong/dsh-ui-billing/main/index.json`。
+
+要在 Open Plugin Market 的收录 issue 下评论新版本：
+
+```sh
+pnpm market:index --open-issue <issue-number>
+```
+
+`--commit <sha>` 用于固定指定发布提交。
 
 ## Model Experience
 
