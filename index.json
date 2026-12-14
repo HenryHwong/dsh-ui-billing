@@ -1,0 +1,50 @@
+{
+  "format": 1,
+  "title": "HenryHwong DSH plugins",
+  "plugins": [
+    {
+      "name": "@huanghanheng/dsh-ui-billing",
+      "title": "Billing",
+      "description": "Billing widget for the DeepSeek Harness Web GUI: whole-log session cost projection and API balance at the sidebar foot",
+      "homepage": "https://github.com/HenryHwong/dsh-ui-billing#readme",
+      "repository": {
+        "url": "https://github.com/HenryHwong/dsh-ui-billing"
+      },
+      "metadata": {
+        "keywords": [
+          "dsh-plugin",
+          "deepseek-harness",
+          "billing",
+          "cost",
+          "usage",
+          "token",
+          "balance",
+          "api-balance",
+          "session-cost",
+          "sidebar",
+          "peak-pricing",
+          "计费",
+          "费用",
+          "成本",
+          "余额",
+          "用量",
+          "峰谷计价"
+        ]
+      },
+      "versions": [
+        {
+          "version": "0.3.0",
+          "publishTimestamp": 1797236155,
+          "source": {
+            "type": "git",
+            "url": "https://github.com/HenryHwong/dsh-ui-billing",
+            "commit": "3f5abd7c5ae9e1117bdf68bc371dd58924b8073d"
+          },
+          "engines": {
+            "dsh": "^0.3.0-rc.1"
+          }
+        }
+      ]
+    }
+  ]
+}
