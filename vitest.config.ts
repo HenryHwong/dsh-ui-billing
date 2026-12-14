@@ -2,13 +2,7 @@ import { defineConfig } from 'vitest/config'
 
 export default defineConfig({
   test: {
-    // The published @deepseek-ai client packages import their own CSS
-    // Modules; process them instead of leaving the imports to Node.
+    // The plugin's CSS Modules must be compiled instead of left to Node.
     css: true,
-    server: {
-      deps: {
-        inline: ['@deepseek-ai/dsh-client-ui-primitives'],
-      },
-    },
   },
 })

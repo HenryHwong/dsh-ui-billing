@@ -8,8 +8,7 @@
  * callback.
  */
 
-import { Tooltip } from '@deepseek-ai/dsh-client-ui-primitives'
-import { IconRefreshOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives'
+import { IconRefreshOutlineRegular, Tooltip } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { HostObservable, InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 import type { BillingCostSnapshot, BalanceSnapshot } from './sources.ts'
 import type { BillingKey } from './locales.ts'

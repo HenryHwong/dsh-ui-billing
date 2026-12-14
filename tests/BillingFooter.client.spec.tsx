@@ -12,6 +12,16 @@ import { BillingFooter, balanceText, formatBalance, formatCost } from '../src/cl
 import type { BillingFooterProps } from '../src/client/BillingFooter.tsx'
 import { zh, type BillingKey } from '../src/client/locales.ts'
 
+// The published client face is a ModuleLoader registration, which a plain ESM
+// import cannot load; the widget only needs these two exports.
+vi.mock('@deepseek-ai/dsh-client-ui-primitives/client', async () => {
+  const React = await import('react')
+  return {
+    Tooltip: (props: { label: string; children?: unknown }) => React.createElement('span', { title: props.label }, props.children as never),
+    IconRefreshOutlineRegular: () => React.createElement('span', { 'data-testid': 'refresh-icon' }),
+  }
+})
+
 afterEach(cleanup)
 
 /** Dictionary lookup with a key passthrough, standing in for the harness's makeTranslate. */
