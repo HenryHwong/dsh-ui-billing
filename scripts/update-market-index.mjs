@@ -141,7 +141,6 @@ function main() {
   const index = readIndex(manifest.name, manifest)
   const plugin = pluginEntry(index, manifest)
   const existing = plugin.versions.find((version) => version.version === manifest.version)
-  let added = false
   if (existing !== undefined) {
     console.log(`index.json already lists ${manifest.name}@${manifest.version} (${existing.source?.commit ?? existing.source?.type})`)
   } else {
@@ -152,15 +151,15 @@ function main() {
       engines: { dsh: manifest.engine },
     })
     writeFileSync(indexPath, `${JSON.stringify(index, null, 2)}\n`)
-    added = true
     console.log(`indexed ${manifest.name}@${manifest.version} at ${commit}`)
   }
-  if (options.openIssue !== undefined && added) {
+  if (options.openIssue !== undefined) {
     const issue = Number(options.openIssue)
     if (!Number.isInteger(issue) || issue <= 0) throw new Error(`invalid issue number: ${options.openIssue}`)
+    const listedCommit = existing?.source?.type === 'git' ? existing.source.commit : commit
     const path = new URL(manifest.repositoryUrl).pathname.split('/').filter(Boolean)
     const indexUrl = `https://raw.githubusercontent.com/${path[0]}/${path[1]}/main/index.json`
-    const body = `${manifest.name}@${manifest.version} is available from Git commit ${commit}. Index: ${indexUrl}`
+    const body = `${manifest.name}@${manifest.version} is available from Git commit ${listedCommit}. Index: ${indexUrl}`
     execFileSync('gh', ['issue', 'comment', String(issue), '--repo', 'polang233/dsh-plugin-index', '--body', body], {
       cwd: repoRoot,
       stdio: 'inherit',
